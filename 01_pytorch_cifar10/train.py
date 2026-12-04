@@ -9,20 +9,19 @@ CIFAR-10 纯 PyTorch 标准训练脚本（参考 kuangliu/pytorch-cifar 重构�
 
 import argparse
 import json
+import os
 import random
 import time
 from pathlib import Path
 
 import matplotlib
-
-matplotlib.use("Agg")  # 无 GUI 环境下安全保存图片
-import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 import torchvision
+from torchvision.datasets.utils import download_and_extract_archive
 import torchvision.transforms as transforms
 
 from model import build_model, count_parameters
@@ -30,10 +29,32 @@ from model import build_model, count_parameters
 # CIFAR-10 数据集官方统计均值与标准差（用于图像归一化，加快收敛）
 CIFAR10_MEAN = (0.4914, 0.4822, 0.4465)
 CIFAR10_STD = (0.2023, 0.1994, 0.2010)
+CIFAR10_MIRROR_URL = "https://data.brainchip.com/dataset-mirror/cifar10/cifar-10-python.tar.gz"
+CIFAR10_MD5 = "c58f30108f718f92721af3b95e74349a"
 CIFAR10_CLASSES = (
     "plane", "car", "bird", "cat", "deer",
     "dog", "frog", "horse", "ship", "truck",
 )
+
+
+def ensure_cifar10_downloaded(data_dir: Path) -> None:
+    """
+    优先使用高速镜像下载 CIFAR-10（同官方 MD5 校验），
+    避开多伦多大学主站偶发 100kB/s 限速问题；若镜像不可用则自动回退 torchvision 默认下载。
+    """
+    if (data_dir / "cifar-10-batches-py").exists():
+        return
+    data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        print("Downloading CIFAR-10 from fast mirror...")
+        download_and_extract_archive(
+            CIFAR10_MIRROR_URL,
+            download_root=str(data_dir),
+            filename="cifar-10-python.tar.gz",
+            md5=CIFAR10_MD5,
+        )
+    except Exception as exc:
+        print(f"Fast mirror unavailable ({exc}), falling back to official torchvision URL...")
 
 
 def set_seed(seed: int) -> None:
@@ -74,6 +95,7 @@ def get_dataloaders(
         transforms.Normalize(CIFAR10_MEAN, CIFAR10_STD),
     ])
 
+    ensure_cifar10_downloaded(data_dir)
     train_set = torchvision.datasets.CIFAR10(
         root=str(data_dir), train=True, download=True, transform=train_transform
     )
@@ -81,12 +103,14 @@ def get_dataloaders(
         root=str(data_dir), train=False, download=True, transform=test_transform
     )
 
+    persistent = num_workers > 0
     train_loader = DataLoader(
         train_set,
         batch_size=batch_size,
         shuffle=True,  # 每个 epoch 打乱样本顺序，避免模型记住顺序
         num_workers=num_workers,
         pin_memory=pin_memory,
+        persistent_workers=persistent,
     )
     test_loader = DataLoader(
         test_set,
@@ -94,6 +118,7 @@ def get_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_memory,
+        persistent_workers=persistent,
     )
     return train_loader, test_loader
 
@@ -185,6 +210,8 @@ def evaluate(
 
 def save_curves(history: dict, output_path: Path, title: str) -> None:
     """绘制 Loss、Accuracy 与 Learning Rate 曲线并保存为 PNG。"""
+    import matplotlib.pyplot as plt
+
     epochs = list(range(1, len(history["train_loss"]) + 1))
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
 
@@ -235,7 +262,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-augment", action="store_true", help="关闭训练集数据增强（用于观察过拟合对照实验）")
     parser.add_argument("--amp", action="store_true", help="开启 CUDA 混合精度训练 (FP16)")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=None,
+        help="DataLoader 进程数（默认自动按 CPU 核数适配，最高 8 核，例如 12 核 L4/A100 自动使用 8 核）",
+    )
     parser.add_argument("--data-dir", type=Path, default=project_root / "data")
     parser.add_argument("--save-dir", type=Path, default=project_root / "checkpoints", help="权重保存目录（Colab 建议指向 Google Drive）")
     parser.add_argument("--results-dir", type=Path, default=project_root / "results", help="轻量指标 JSON 保存目录")
@@ -260,19 +292,21 @@ def main() -> None:
     )
     use_amp = args.amp and device.type == "cuda"
     augment = not args.no_augment
+    cpu_cores = os.cpu_count() or 2
+    num_workers = args.num_workers if args.num_workers is not None else min(8, cpu_cores)
 
     print("=" * 72)
     print(f"Experiment : {args.exp_name}")
     print(f"Device     : {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
     print(f"Model      : {args.model} | Epochs: {args.epochs} | Batch Size: {args.batch_size}")
     print(f"Optimizer  : {args.optimizer} (lr={lr}, wd={weight_decay}) | Scheduler: {args.scheduler}")
-    print(f"Augment    : {augment} | AMP: {use_amp} | Seed: {args.seed}")
+    print(f"Augment    : {augment} | AMP: {use_amp} | Workers: {num_workers}/{cpu_cores} | Seed: {args.seed}")
     print("=" * 72)
 
     train_loader, test_loader = get_dataloaders(
         data_dir=args.data_dir,
         batch_size=args.batch_size,
-        num_workers=args.num_workers,
+        num_workers=num_workers,
         augment=augment,
         pin_memory=(device.type == "cuda"),
     )
@@ -316,6 +350,7 @@ def main() -> None:
             "scheduler": args.scheduler,
             "augment": augment,
             "amp": use_amp,
+            "num_workers": num_workers,
             "seed": args.seed,
             "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU",
         },
@@ -413,4 +448,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    matplotlib.use("Agg")  # 命令行无 GUI 环境下安全保存图片（不干扰 Notebook 导入时的 inline 显示）
     main()
