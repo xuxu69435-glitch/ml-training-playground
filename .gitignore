@@ -1,0 +1,88 @@
+# ================================
+# Python & Jupyter
+# ================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ================================
+# Datasets & Large Binary Data
+# ================================
+data/
+datasets/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+*.rar
+*.parquet
+*.arrow
+*.bin
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.lmdb
+*.pkl
+*.pickle
+
+# ================================
+# Model Checkpoints & Weights
+# (托管权重请使用 Hugging Face Hub，不要提交到 GitHub)
+# ================================
+checkpoints/
+checkpoint/
+weights/
+models_cache/
+outputs/
+runs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.engine
+*.gguf
+*.pb
+*.tflite
+
+# ================================
+# Training Logs & Experiment Trackers
+# ================================
+logs/
+wandb/
+mlruns/
+tensorboard/
+events.out.tfevents.*
+
+# ================================
+# Secrets & Local Environment
+# ================================
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+
+# ================================
+# OS & IDE
+# ================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
