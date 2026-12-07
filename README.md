@@ -11,7 +11,7 @@
 | 编号 | 阶段 | 项目主题 | 参考开源项目 | 状态 | Colab 一键运行 |
 | :---: | :--- | :--- | :--- | :---: | :---: |
 | 01 | PyTorch 基础 & CV | [CIFAR-10 手写 ResNet-18 训练与对照实验](./01_pytorch_cifar10) | [kuangliu/pytorch-cifar](https://github.com/kuangliu/pytorch-cifar) | ✅ 已完成 (`94.78%`) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/xuxu69435-glitch/ml-training-playground/blob/main/01_pytorch_cifar10/colab_run.ipynb) |
-| 02 | 经典 CV 框架 | [YOLO 自定义目标检测微调（YOLO11 vs YOLO26）](./02_yolo_custom_detect) | [ultralytics/ultralytics](https://github.com/ultralytics/ultralytics) | 🚧 进行中 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/xuxu69435-glitch/ml-training-playground/blob/main/02_yolo_custom_detect/colab_run.ipynb) |
+| 02 | 经典 CV 框架 | [YOLO 自定义目标检测微调（YOLO11 vs YOLO26）](./02_yolo_custom_detect) | [ultralytics/ultralytics](https://github.com/ultralytics/ultralytics) | ✅ 已完成 (`97.70% mAP50`) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/xuxu69435-glitch/ml-training-playground/blob/main/02_yolo_custom_detect/colab_run.ipynb) |
 | 03 | 大模型从零预训练 | nanoGPT 从零实现与预训练 | [karpathy/nanoGPT](https://github.com/karpathy/nanoGPT) | ⏳ 计划中 | - |
 | 04 | 中文小模型全流程 | MiniMind（Pretrain → SFT → RL） | [jingyaogong/minimind](https://github.com/jingyaogong/minimind) | ⏳ 计划中 | - |
 | 05 | LLM 微调与强化学习 | LoRA SFT & GRPO 推理强化学习 | [LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) / [Unsloth](https://github.com/unslothai/unsloth) | ⏳ 计划中 | - |
