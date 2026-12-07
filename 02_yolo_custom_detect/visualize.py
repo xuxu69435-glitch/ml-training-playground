@@ -117,11 +117,13 @@ def plot_dataset_samples(
 def plot_comparison(
     results_dir: Path = Path("results"),
     output_path: Path = Path("assets/experiments_comparison.png"),
+    pattern: str = "*_summary.json",
+    title: str = "YOLO Ablation Study on African Wildlife (640x640)",
 ) -> Path:
-    """汇总所有 *_summary.json，生成多实验同框对比图并打印 README Markdown 表格。"""
-    files = sorted(results_dir.glob("*_summary.json"))
+    """汇总匹配 pattern 的 *_summary.json，生成多实验同框对比图并打印 README Markdown 表格。"""
+    files = sorted(results_dir.glob(pattern))
     if not files:
-        raise FileNotFoundError(f"在 {results_dir} 未找到实验 summary JSON！")
+        raise FileNotFoundError(f"在 {results_dir} 未找到匹配 {pattern} 的实验 summary JSON！")
 
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.6))
     rows = []
@@ -133,15 +135,16 @@ def plot_comparison(
         sp = data["speed_ms"]
         h = data["history"]
         ep = h["epoch"]
+        split_tag = data.get("eval_split", "test")
 
-        label = f"{cfg['exp_name']} (test {tm['mAP50']:.1f}%)"
+        label = f"{cfg['exp_name']} ({split_tag} {tm['mAP50']:.1f}%)"
         axes[0].plot(ep, h["mAP50"], linewidth=2.2, label=label)
         axes[1].plot(ep, h["mAP50_95"], linewidth=2.2, label=label)
         axes[2].plot(ep, h["val_box_loss"], linewidth=2.2, label=label)
 
         rows.append(
-            f"| `{cfg['exp_name']}` | `{cfg['model']}` | {cfg['params']/1e6:.2f}M | "
-            f"{'✅' if cfg['pretrained'] else '❌'} | **{tm['mAP50']:.2f}%** | **{tm['mAP50_95']:.2f}%** | "
+            f"| `{cfg['exp_name']}` | `{cfg['model']}` | {cfg['params']/1e6:.2f}M | {cfg['imgsz']} | "
+            f"**{tm['mAP50']:.2f}%** | **{tm['mAP50_95']:.2f}%** | "
             f"{tm['precision']:.1f}% / {tm['recall']:.1f}% | "
             f"{sp['inference']:.2f}ms + {sp['postprocess']:.2f}ms | {data['train_sec']:.0f}s | {data['peak_vram_gb']:.2f} GB |"
         )
@@ -164,7 +167,7 @@ def plot_comparison(
     axes[2].grid(True, alpha=0.3)
     axes[2].legend(fontsize=8)
 
-    fig.suptitle("YOLO Ablation Study on African Wildlife (640x640)", fontsize=13, fontweight="bold")
+    fig.suptitle(title, fontsize=13, fontweight="bold")
     fig.tight_layout(rect=[0, 0, 1, 0.94])
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=150)
@@ -172,12 +175,82 @@ def plot_comparison(
 
     print("可直接复制回 README.md 的 Markdown 实验表格：\n")
     print(
-        "| 实验名称 | 模型 | 参数量 | 预训练 | Test mAP@50 | Test mAP@50-95 | "
+        "| 实验名称 | 模型 | 参数量 | 分辨率 | mAP@50 | mAP@50-95 | "
         "P / R | 推理 + 后处理 | 训练耗时 | 峰值显存 |"
     )
     print("| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for row in rows:
         print(row)
+    return output_path
+
+
+def collect_dataset_images(data_yaml: str, prefer_split: str = "val") -> list[Path]:
+    """通用数据集图片收集器：兼容目录、路径列表及 .txt 索引（适用于 VisDrone / VOC / 自定义 YAML）。"""
+    from ultralytics.data.utils import check_det_dataset
+
+    info = check_det_dataset(data_yaml)
+    entries = info.get(prefer_split) or info.get("val") or info.get("train")
+    if entries is None:
+        raise FileNotFoundError(f"无法从 {data_yaml} 解析图片路径")
+
+    if not isinstance(entries, list):
+        entries = [entries]
+
+    images: list[Path] = []
+    exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    for item in entries:
+        p = Path(item)
+        if p.is_dir():
+            images.extend(_list_images(p))
+        elif p.is_file() and p.suffix.lower() == ".txt":
+            for line in p.read_text(encoding="utf-8").splitlines():
+                img_p = Path(line.strip())
+                if img_p.exists() and img_p.suffix.lower() in exts:
+                    images.append(img_p)
+        elif p.is_file() and p.suffix.lower() in exts:
+            images.append(p)
+    return sorted(set(images))
+
+
+def plot_any_dataset_predictions(
+    ckpt_path: Path,
+    data_yaml: str,
+    output_path: Path,
+    imgsz: int = 640,
+    num_samples: int = 6,
+    conf: float = 0.25,
+    seed: int = 42,
+    line_width: int = 2,
+    show_labels: bool = True,
+) -> Path:
+    """加载任意训练好的 YOLO 权重，在指定数据集验证/测试图上绘制检测结果网格。"""
+    img_files = collect_dataset_images(data_yaml, prefer_split="val")
+    if not img_files:
+        raise FileNotFoundError(f"在 {data_yaml} 中未找到任何验证集图片！")
+
+    random.seed(seed)
+    chosen = random.sample(img_files, min(num_samples, len(img_files)))
+
+    model = YOLO(str(ckpt_path))
+    results = model.predict([str(p) for p in chosen], imgsz=imgsz, conf=conf, verbose=False)
+
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8.6))
+    for ax, res, img_path in zip(axes.flat, results, chosen):
+        plotted_bgr = res.plot(line_width=line_width, labels=show_labels, font_size=10)
+        plotted_rgb = plotted_bgr[:, :, ::-1]
+        ax.imshow(plotted_rgb)
+        ax.set_title(f"{img_path.name} | detected: {len(res.boxes)}", fontsize=9)
+        ax.axis("off")
+
+    fig.suptitle(
+        f"Predictions on {data_yaml} ({ckpt_path.name}, imgsz={imgsz}, conf>={conf})",
+        fontsize=13,
+        fontweight="bold",
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
     return output_path
 
 

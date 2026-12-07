@@ -125,13 +125,19 @@ def parse_args() -> argparse.Namespace:
         "--model",
         type=str,
         default="yolo26n.pt",
-        help="模型权重或结构配置（如 yolo11n.pt, yolo11n.yaml, yolo26n.pt, yolo26s.pt）",
+        help="模型权重或结构配置（如 yolo11n.pt, yolo26n.pt, yolo26s.pt, yolo26m.pt, yolo26l.pt, yolo26x.pt）",
     )
-    parser.add_argument("--data", type=str, default="african-wildlife.yaml", help="数据集 YAML 配置")
+    parser.add_argument("--data", type=str, default="african-wildlife.yaml", help="数据集 YAML 配置（如 african-wildlife.yaml, VisDrone.yaml, VOC.yaml）")
     parser.add_argument("--epochs", type=int, default=30, help="训练轮数")
-    parser.add_argument("--imgsz", type=int, default=640, help="输入图像边长（YOLO 默认 640）")
-    parser.add_argument("--batch-size", type=int, default=32, help="Batch Size（L4 24GB 用 32 很轻松）")
+    parser.add_argument("--imgsz", type=int, default=640, help="输入图像边长（标准 640；航拍密集小目标建议 960 或 1280）")
+    parser.add_argument("--batch-size", type=int, default=32, help="Batch Size（传 -1 可开启 AutoBatch 自动适配显存）")
     parser.add_argument("--lr0", type=float, default=0.01, help="初始学习率")
+    parser.add_argument("--cos-lr", action="store_true", help="开启余弦学习率退火（大模型/长周期推荐）")
+    parser.add_argument("--close-mosaic", type=int, default=10, help="最后 N 轮关闭 Mosaic 拼接增强，提升定位精收尾")
+    parser.add_argument("--patience", type=int, default=20, help="验证集指标连续 N 轮无提升则早停（0 表示禁用）")
+    parser.add_argument("--cache", type=str, default="none", choices=["none", "disk", "ram"], help="数据集缓存模式（大模型建议 none 或 disk）")
+    parser.add_argument("--save-period", type=int, default=-1, help="每隔 N 轮额外保存一个 epoch 快照（-1 表示只存 best/last）")
+    parser.add_argument("--resume", type=Path, default=None, help="断点续训：传入上次中断的 last.pt 路径")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--num-workers",
@@ -160,37 +166,49 @@ def main() -> None:
     num_workers = args.num_workers if args.num_workers is not None else min(8, cpu_cores)
     is_pretrained = args.model.endswith(".pt")
 
+    cache_opt: bool | str = False if args.cache == "none" else args.cache
+
     print("=" * 72)
     print(f"Experiment : {args.exp_name}")
     print(f"Device     : {gpu_name} | Workers: {num_workers}/{cpu_cores}")
-    print(f"Model      : {args.model} (Pretrained={is_pretrained})")
+    print(f"Model      : {args.model} (Pretrained={is_pretrained}) | Resume={args.resume}")
     print(f"Dataset    : {args.data} | imgsz={args.imgsz} | epochs={args.epochs} | batch={args.batch_size}")
+    print(f"Schedule   : lr0={args.lr0} | cos_lr={args.cos_lr} | close_mosaic={args.close_mosaic} | cache={args.cache}")
     print("=" * 72)
 
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
 
-    model = YOLO(args.model)
-    num_params = sum(p.numel() for p in model.model.parameters())
-    print(f"Model Parameters: {num_params:,} ({num_params / 1e6:.2f}M)\n")
-
     t0 = time.perf_counter()
-    model.train(
-        data=args.data,
-        epochs=args.epochs,
-        imgsz=args.imgsz,
-        batch=args.batch_size,
-        lr0=args.lr0,
-        device=device,
-        workers=num_workers,
-        pretrained=is_pretrained,
-        seed=args.seed,
-        amp=torch.cuda.is_available(),
-        project=str(args.runs_dir),
-        name=args.exp_name,
-        exist_ok=True,
-        plots=True,
-    )
+    if args.resume is not None and args.resume.exists():
+        print(f"Resuming training from checkpoint: {args.resume}\n")
+        model = YOLO(str(args.resume))
+        model.train(resume=True)
+    else:
+        model = YOLO(args.model)
+        num_params = sum(p.numel() for p in model.model.parameters())
+        print(f"Model Parameters: {num_params:,} ({num_params / 1e6:.2f}M)\n")
+        model.train(
+            data=args.data,
+            epochs=args.epochs,
+            imgsz=args.imgsz,
+            batch=args.batch_size,
+            lr0=args.lr0,
+            cos_lr=args.cos_lr,
+            close_mosaic=args.close_mosaic,
+            patience=args.patience,
+            cache=cache_opt,
+            save_period=args.save_period,
+            device=device,
+            workers=num_workers,
+            pretrained=is_pretrained,
+            seed=args.seed,
+            amp=torch.cuda.is_available(),
+            project=str(args.runs_dir),
+            name=args.exp_name,
+            exist_ok=True,
+            plots=True,
+        )
     train_sec = time.perf_counter() - t0
     peak_vram_gb = (
         torch.cuda.max_memory_allocated() / (1024**3) if torch.cuda.is_available() else 0.0
@@ -201,42 +219,48 @@ def main() -> None:
     if not best_pt.exists():
         best_pt = run_dir / "weights" / "last.pt"
 
-    # 备份最优权重到指定持久化目录（例如 Google Drive）
+    # 备份最优权重与最后权重到指定持久化目录（例如 Google Drive）
     args.save_dir.mkdir(parents=True, exist_ok=True)
     backup_ckpt = args.save_dir / f"{args.exp_name}_best.pt"
     shutil.copy2(best_pt, backup_ckpt)
+    last_pt = run_dir / "weights" / "last.pt"
+    if last_pt.exists():
+        shutil.copy2(last_pt, args.save_dir / f"{args.exp_name}_last.pt")
 
-    # 使用最优权重在独立 test 集上做最终无偏评估（并测推理/后处理延迟）
+    history = parse_results_csv(run_dir / "results.csv")
+    best_val_map50 = max(history["mAP50"]) if history["mAP50"] else 0.0
+    best_val_map50_95 = max(history["mAP50_95"]) if history["mAP50_95"] else 0.0
+
+    # 使用最优权重在独立 test 集上做最终无偏评估（若无标注 test 集则自动回退到 val 集）
     print(f"\nEvaluating best checkpoint on TEST split: {best_pt}")
     best_model = YOLO(str(best_pt))
     num_params = sum(p.numel() for p in best_model.model.parameters())
+    val_batch = args.batch_size if args.batch_size > 0 else 16
     eval_split = "test"
     try:
         test_res = best_model.val(
             data=args.data,
             imgsz=args.imgsz,
-            batch=args.batch_size,
+            batch=val_batch,
             workers=num_workers,
             device=device,
             split="test",
             plots=False,
         )
+        if float(test_res.box.map50) <= 0.0 and best_val_map50 > 0.0:
+            raise RuntimeError("Test split has no ground-truth labels (mAP50=0).")
     except Exception as exc:
         print(f"Test split unavailable ({exc}), falling back to val split...")
         eval_split = "val"
         test_res = best_model.val(
             data=args.data,
             imgsz=args.imgsz,
-            batch=args.batch_size,
+            batch=val_batch,
             workers=num_workers,
             device=device,
             split="val",
             plots=False,
         )
-
-    history = parse_results_csv(run_dir / "results.csv")
-    best_val_map50 = max(history["mAP50"]) if history["mAP50"] else 0.0
-    best_val_map50_95 = max(history["mAP50_95"]) if history["mAP50_95"] else 0.0
 
     # 统计每个类别的 AP50-95
     names = best_model.names

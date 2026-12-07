@@ -75,7 +75,9 @@ Ultralytics 将数据加载（Mosaic 增强）、标签分配、损失计算与�
 ## 四、快速运行
 
 ### 方式 1：Google Colab（推荐）
-点击顶部 **Open in Colab** 徽章，按顺序运行 [colab_run.ipynb](./colab_run.ipynb)。
+- **基础 4 组对照实验（African Wildlife，L4 ~10 分钟）**：点击顶部 **Open in Colab** 打开 [colab_run.ipynb](./colab_run.ipynb)
+- **进阶大规模重型权重实验（VisDrone 航拍小目标 & PASCAL VOC，A100 / H100）**：
+  [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/xuxu69435-glitch/ml-training-playground/blob/main/02_yolo_custom_detect/colab_large_scale.ipynb) ([colab_large_scale.ipynb](./colab_large_scale.ipynb))
 
 ### 方式 2：命令行运行
 
