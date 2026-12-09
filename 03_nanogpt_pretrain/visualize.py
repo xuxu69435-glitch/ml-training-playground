@@ -11,11 +11,43 @@ import json
 import math
 from pathlib import Path
 
+import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
 import torch
 
 from model import GPT, GPTConfig
 from train import TokenizerWrapper
+
+
+def configure_cjk_font() -> str | None:
+    """自动注册并启用中文字体，防止热力图坐标轴上的汉字显示成方块 □□□。"""
+    font_dirs = [Path("/usr/share/fonts"), Path("C:/Windows/Fonts")]
+    for root in font_dirs:
+        if not root.exists():
+            continue
+        for pat in ["*NotoSansCJK*.ttc", "*NotoSansCJK*.otf", "*wqy*.ttc", "*simhei*.ttf", "*msyh*.ttc"]:
+            for fp in root.rglob(pat):
+                try:
+                    fm.fontManager.addfont(str(fp))
+                except Exception:
+                    pass
+
+    available = {f.name for f in fm.fontManager.ttflist}
+    preferred = [
+        "Noto Sans CJK SC",
+        "Noto Sans CJK JP",
+        "WenQuanYi Micro Hei",
+        "SimHei",
+        "Microsoft YaHei",
+        "PingFang SC",
+        "Arial Unicode MS",
+    ]
+    for name in preferred:
+        if name in available:
+            plt.rcParams["font.sans-serif"] = [name, "DejaVu Sans"]
+            plt.rcParams["axes.unicode_minus"] = False
+            return name
+    return None
 
 
 def load_gpt_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[GPT, TokenizerWrapper, dict]:
@@ -41,6 +73,7 @@ def plot_attention_heatmap(
     你会亲眼看到严格的下三角结构（右上角全黑 = 0，绝对偷看不了未来的词！）。
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    configure_cjk_font()
     model, tokenizer, _ = load_gpt_checkpoint(ckpt_path, device)
 
     ids = tokenizer.encode(text)[:24]  # 最多取 24 个 token，保证坐标轴文字清晰可读

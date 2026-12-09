@@ -44,12 +44,22 @@ class TokenizerWrapper:
 
     def encode(self, text: str) -> list[int]:
         if self.kind == "char":
+            unk_id = self.stoi.get("<UNK>")
+            if unk_id is not None:
+                return [self.stoi.get(c, unk_id) for c in text]
             return [self.stoi[c] for c in text if c in self.stoi]
         return self._enc.encode_ordinary(text)
 
     def decode(self, ids: list[int]) -> str:
         if self.kind == "char":
-            return "".join(self.itos.get(i, "") for i in ids)
+            parts = []
+            for i in ids:
+                tok = self.itos.get(i, "")
+                if tok == "<EOT>":
+                    parts.append("\n---\n")
+                else:
+                    parts.append(tok)
+            return "".join(parts)
         valid = [i for i in ids if i < self._enc.n_vocab]
         return self._enc.decode(valid)
 
@@ -224,7 +234,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Pure PyTorch nanoGPT Pretraining")
 
     parser.add_argument("--exp-name", type=str, default="shakespeare_small", help="实验名称")
-    parser.add_argument("--dataset", type=str, default="shakespeare_char", choices=["shakespeare_char", "tinystories_bpe"])
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="shakespeare_char",
+        choices=["shakespeare_char", "tinystories_bpe", "chinese_hq_char"],
+    )
     parser.add_argument("--data-root", type=Path, default=project_root / "data")
     parser.add_argument("--preset", type=str, default="small", choices=list(MODEL_PRESETS.keys()))
     parser.add_argument("--block-size", type=int, default=256, help="上下文窗口长度 T")
@@ -307,8 +322,12 @@ def main() -> None:
     num_params = raw_model.count_parameters()
 
     tokens_per_iter = args.batch_size * args.block_size * args.grad_accum_steps
-    default_prompt = "ROMEO:\n" if args.dataset == "shakespeare_char" else "Once upon a time, a little robot "
-    sample_prompt = args.prompt if args.prompt is not None else default_prompt
+    default_prompts = {
+        "shakespeare_char": "ROMEO:\n",
+        "tinystories_bpe": "Once upon a time, a little robot ",
+        "chinese_hq_char": "从前有一只可爱的小猫，",
+    }
+    sample_prompt = args.prompt if args.prompt is not None else default_prompts.get(args.dataset, "")
 
     print("=" * 76)
     print(f"Experiment : {args.exp_name}")

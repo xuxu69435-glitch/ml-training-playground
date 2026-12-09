@@ -1,0 +1,117 @@
+{
+  "config": {
+    "exp_name": "shakespeare_tiny",
+    "dataset": "shakespeare_char",
+    "preset": "tiny",
+    "params": 434944,
+    "n_layer": 2,
+    "n_head": 2,
+    "n_embd": 128,
+    "block_size": 256,
+    "vocab_size": 65,
+    "batch_size": 64,
+    "grad_accum_steps": 1,
+    "tokens_per_step": 16384,
+    "max_iters": 2000,
+    "lr": 0.001,
+    "precision": "bf16",
+    "compile": true,
+    "cpu_cores": 10,
+    "gpu": "NVIDIA L4",
+    "seed": 42
+  },
+  "eval_steps": [
+    0,
+    200,
+    400,
+    600,
+    800,
+    1000,
+    1200,
+    1400,
+    1600,
+    1800,
+    2000
+  ],
+  "train_loss": [
+    4.2017,
+    2.4323,
+    2.2984,
+    2.0763,
+    1.9076,
+    1.8142,
+    1.7514,
+    1.7057,
+    1.6859,
+    1.6642,
+    1.6564
+  ],
+  "val_loss": [
+    4.1977,
+    2.4516,
+    2.35,
+    2.1515,
+    2.0193,
+    1.9548,
+    1.9143,
+    1.8736,
+    1.8486,
+    1.8432,
+    1.8425
+  ],
+  "lr": [
+    1e-05,
+    0.000994,
+    0.000946,
+    0.000855,
+    0.000731,
+    0.000587,
+    0.00044,
+    0.000304,
+    0.000195,
+    0.000124,
+    0.0001
+  ],
+  "tokens_per_sec": [
+    0.0,
+    187802.0,
+    3262167.0,
+    3081074.0,
+    2848476.0,
+    3006148.0,
+    2783612.0,
+    3127389.0,
+    3164495.0,
+    3200543.0,
+    3264011.0
+  ],
+  "samples": [
+    {
+      "step": 0,
+      "val_loss": 4.1977,
+      "text": "ROMEO:\ndF3u?CC;fnXIz;P'CnT---\n'EarmmdzRaaOdDCkkXY:ycGnXuuHj33KmXXP--AS3xKL33vh&3S.MIEITP$YJrg.\n3\nGAUeeu.EZLcBdaaZe?eHJvJm:$$lIXHm&nNEEFf.jjpFTbvhjS"
+    },
+    {
+      "step": 200,
+      "val_loss": 2.4516,
+      "text": "ROMEO:\nAn th. CAnou ase tereve f wivedre ouret thar RINENTHerthalace se theant,\n\nS:\nI byoulore, wend the d inent athithan d tor nd soursete the kl "
+    },
+    {
+      "step": 1000,
+      "val_loss": 1.9548,
+      "text": "ROMEO:\nSo hall seel thou that hy drie?\n\nLADY:\nExt stant is have is but the meastabr'd stay berich beet.\n\nFRIAR LANE:\nWhat grood this no care, your "
+    },
+    {
+      "step": 2000,
+      "val_loss": 1.8425,
+      "text": "ROMEO:\nThen, thou conse lawer shall duke grand not,\nAnd partity the king, the leten, I am the croudes were with ith kings the and so nees,\nAnd new "
+    }
+  ],
+  "best_val_loss": 1.8425,
+  "best_val_ppl": 6.31,
+  "best_step": 2000,
+  "total_sec": 31.0,
+  "peak_vram_gb": 0.24,
+  "total_tokens_seen": 32768000,
+  "avg_tokens_per_sec": 1057344.0
+}

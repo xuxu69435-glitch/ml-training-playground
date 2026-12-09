@@ -8,8 +8,11 @@ nanoGPT 数据准备与并行分词脚本（支持用户自由调节 CPU 核心�
 """
 
 import argparse
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import json
 import os
+import re
 import urllib.request
 from pathlib import Path
 
@@ -19,6 +22,24 @@ SHAKESPEARE_URLS = [
     "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt",
     "https://huggingface.co/datasets/karpathy/tiny_shakespeare/resolve/main/input.txt",
 ]
+
+SPECIAL_TAG_RE = re.compile(r"<\|im_start\|>|<\|im_end\|>|<s>|</s>")
+
+
+def _count_chars_chunk(texts: list[str]) -> Counter:
+    c: Counter = Counter()
+    for t in texts:
+        c.update(t)
+    return c
+
+
+def _encode_zh_chunk(args: tuple[list[str], dict[str, int], int, int]) -> list[int]:
+    texts, stoi, unk_id, eot_id = args
+    out: list[int] = []
+    for t in texts:
+        out.extend(stoi.get(ch, unk_id) for ch in t)
+        out.append(eot_id)
+    return out
 
 
 def resolve_cpu_cores(requested: int | None) -> int:
@@ -154,6 +175,134 @@ def prepare_tinystories_bpe(
     print("=" * 68)
 
 
+def prepare_chinese_hq_char(
+    out_dir: Path,
+    cpu_cores: int,
+    max_docs: int = 120000,
+    max_vocab: int = 5000,
+) -> None:
+    """
+    流式拉取 jingyaogong/minimind_dataset (pretrain_hq.jsonl) 高质量现代中文预训练语料，
+    使用你指定的 cpu_cores 多核统计字频并编码为汉字级 uint16 二进制语料（1 个汉字 = 1 个 Token！）。
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    docs: list[str] = []
+
+    print(f"Streaming Chinese pretrain_hq ({max_docs:,} docs) with {cpu_cores} CPU cores...")
+    try:
+        from datasets import load_dataset
+
+        stream = load_dataset(
+            "jingyaogong/minimind_dataset",
+            data_files="pretrain_hq.jsonl",
+            split="train",
+            streaming=True,
+        )
+        for row in stream:
+            raw = row.get("text") or row.get("content") or ""
+            cleaned = SPECIAL_TAG_RE.sub("", raw).strip()
+            if len(cleaned) >= 16:
+                docs.append(cleaned)
+                if len(docs) >= max_docs:
+                    break
+    except Exception as exc:
+        print(f"Streaming fallback ({exc}), downloading pretrain_hq.jsonl via huggingface_hub...")
+        from huggingface_hub import hf_hub_download
+
+        jsonl_path = hf_hub_download(
+            repo_id="jingyaogong/minimind_dataset",
+            filename="pretrain_hq.jsonl",
+            repo_type="dataset",
+        )
+        with open(jsonl_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                raw = row.get("text") or row.get("content") or ""
+                cleaned = SPECIAL_TAG_RE.sub("", raw).strip()
+                if len(cleaned) >= 16:
+                    docs.append(cleaned)
+                    if len(docs) >= max_docs:
+                        break
+
+    if not docs:
+        raise RuntimeError("未能获取到中文语料，请检查网络连接！")
+
+    # 1. 多核统计常用汉字词表（保留最高频 max_vocab 个汉字/标点 + <UNK> + <EOT>）
+    n_chunks = max(1, cpu_cores * 2)
+    chunk_size = (len(docs) + n_chunks - 1) // n_chunks
+    chunks = [docs[i : i + chunk_size] for i in range(0, len(docs), chunk_size)]
+
+    total_counter: Counter = Counter()
+    if cpu_cores > 1 and len(chunks) > 1:
+        with ProcessPoolExecutor(max_workers=cpu_cores) as ex:
+            for c in ex.map(_count_chars_chunk, chunks):
+                total_counter.update(c)
+    else:
+        total_counter = _count_chars_chunk(docs)
+
+    top_chars = [ch for ch, _ in total_counter.most_common(max_vocab)]
+    stoi: dict[str, int] = {"<UNK>": 0, "<EOT>": 1}
+    for ch in top_chars:
+        if ch not in stoi:
+            stoi[ch] = len(stoi)
+    itos = {str(i): ch for ch, i in stoi.items()}
+    vocab_size = len(stoi)
+
+    # 2. 多核并行把全部中文文档编码为整数 ID 序列
+    unk_id = stoi["<UNK>"]
+    eot_id = stoi["<EOT>"]
+    encoded_parts: list[list[int]] = []
+    if cpu_cores > 1 and len(chunks) > 1:
+        tasks = [(ch_docs, stoi, unk_id, eot_id) for ch_docs in chunks]
+        with ProcessPoolExecutor(max_workers=cpu_cores) as ex:
+            for part in ex.map(_encode_zh_chunk, tasks):
+                encoded_parts.append(part)
+    else:
+        encoded_parts.append(_encode_zh_chunk((docs, stoi, unk_id, eot_id)))
+
+    total_len = sum(len(p) for p in encoded_parts)
+    data = np.empty(total_len, dtype=np.uint16)
+    pos = 0
+    for part in encoded_parts:
+        arr_p = np.asarray(part, dtype=np.uint16)
+        data[pos : pos + len(arr_p)] = arr_p
+        pos += len(arr_p)
+
+    # 前 98% 训练集，后 2% 验证集（约数十万汉字做考卷）
+    split_idx = int(total_len * 0.98)
+    train_ids = data[:split_idx]
+    val_ids = data[split_idx:]
+
+    train_ids.tofile(out_dir / "train.bin")
+    val_ids.tofile(out_dir / "val.bin")
+
+    meta = {
+        "dataset": "chinese_hq_char",
+        "tokenizer": "char",
+        "vocab_size": vocab_size,
+        "unk_token": "<UNK>",
+        "eot_token": "<EOT>",
+        "dtype": "uint16",
+        "num_docs": len(docs),
+        "train_tokens": int(len(train_ids)),
+        "val_tokens": int(len(val_ids)),
+        "cpu_cores_used": cpu_cores,
+        "stoi": stoi,
+        "itos": itos,
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    print("=" * 68)
+    print("Dataset Ready : chinese_hq_char (现代高质量中文汉字级)")
+    print(f"CPU Cores Used: {cpu_cores} | Docs: {len(docs):,} | Vocab size: {vocab_size:,}")
+    print(f"Train chars   : {len(train_ids):,} ({len(train_ids)/1e6:.2f}M)")
+    print(f"Val chars     : {len(val_ids):,} ({len(val_ids)/1e6:.2f}M)")
+    print(f"Saved to      : {out_dir}")
+    print("=" * 68)
+
+
 def parse_args() -> argparse.Namespace:
     project_root = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description="Prepare binary token datasets for nanoGPT")
@@ -161,7 +310,7 @@ def parse_args() -> argparse.Namespace:
         "--dataset",
         type=str,
         default="shakespeare_char",
-        choices=["shakespeare_char", "tinystories_bpe"],
+        choices=["shakespeare_char", "tinystories_bpe", "chinese_hq_char"],
     )
     parser.add_argument("--data-root", type=Path, default=project_root / "data")
     parser.add_argument(
@@ -172,6 +321,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--max-train-stories", type=int, default=120000, help="TinyStories 训练集故事条数")
     parser.add_argument("--max-val-stories", type=int, default=2500, help="TinyStories 验证集故事条数")
+    parser.add_argument("--max-docs", type=int, default=120000, help="中文语料拉取文档条数（约 35M~45M 汉字）")
+    parser.add_argument("--max-vocab", type=int, default=5000, help="中文汉字词表上限（保留最高频常用汉字）")
     return parser.parse_args()
 
 
@@ -182,12 +333,19 @@ def main() -> None:
 
     if args.dataset == "shakespeare_char":
         prepare_shakespeare_char(out_dir)
-    else:
+    elif args.dataset == "tinystories_bpe":
         prepare_tinystories_bpe(
             out_dir=out_dir,
             cpu_cores=cpu_cores,
             max_train_stories=args.max_train_stories,
             max_val_stories=args.max_val_stories,
+        )
+    else:
+        prepare_chinese_hq_char(
+            out_dir=out_dir,
+            cpu_cores=cpu_cores,
+            max_docs=args.max_docs,
+            max_vocab=args.max_vocab,
         )
 
 
