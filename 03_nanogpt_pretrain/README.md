@@ -7,13 +7,14 @@
 
 > **核心复现成果**（NVIDIA L4、`BF16` + `torch.compile` + 自定义 `10/12` CPU 核心）：
 > - **字符级莎士比亚 GPT (`10.75M`)**：仅耗时 **2.4 分钟**即达到 **`Best Val Loss = 1.4718`（`PPL = 4.36`）**，追平 Karpathy 原仓经典基线；
-> - **真实 GPT-2 BPE 词表故事大模型 (`51.06M`)**：10 核 2 秒切完 2,652 万 Token，仅 **15.1 分钟**（处理 6,554 万 Token）即将困惑度从纯随机 **`57,223.88`** 压缩至 **`6.43`**（`Val Loss = 1.8612`，几乎零过拟合），并能根据任意英文开头写出结构完整、自带 `<|endoftext|>` 收尾的原创童话故事！
+> - **真实 GPT-2 BPE 词表故事大模型 (`51.06M`)**：10 核 2 秒切完 2,652 万 Token，仅 **15.1 分钟**（处理 6,554 万 Token）即将困惑度从纯随机 **`57,223.88`** 压缩至 **`6.43`**（`Val Loss = 1.8612`，几乎零过拟合），能写出结构完整的原创英文童话故事；
+> - **独立中文汉字级 GPT (`27.87M`)**：流式拉取 12 万篇 `pretrain_t2t_mini.jsonl`（5,002 常用汉字表），12.9 分钟处理 9,830 万汉字（`Val Loss = 3.4544` / `PPL = 31.64`），实测了 `『我爱猫猫』` Top-10 概率大转盘、清晰汉字坐标轴注意力热力图，并直观暴露了**预训练数据拼接跳戏**与**小模型幻觉**的真实机理！
 
 ---
 
 ## 一、实验结果与对照分析
 
-全部 4 组实验统一运行在 **NVIDIA L4 (24GB, 12 vCPU)**、手动配置 **`CPU_CORES = 10`**、`BF16` 混合精度、`torch.compile=True`、`seed=42`：
+全部 5 组实验统一运行在 **NVIDIA L4 (24GB, 12 vCPU)**、手动配置 **`CPU_CORES = 10`**、`BF16` 混合精度、`torch.compile=True`、`seed=42`：
 
 | 实验名称 | 数据集 | 参数量 | 结构 (L/H/C) | 上下文 T | 处理 Token | Best Val Loss | Best PPL | 吞吐速度 | 耗时 | 峰值显存 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -21,6 +22,7 @@
 | `shakespeare_short_ctx` | `shakespeare_char` (65) | 10.67M | L6/H6/C384 | 64 | 8.19M | 1.5410 *(Step 2000)* | 4.67 | 159,534 tok/s | 51s (0.9m) | 0.52 GB |
 | `shakespeare_tiny` | `shakespeare_char` (65) | 0.43M | L2/H2/C128 | 256 | 32.77M | 1.8425 *(Step 2000)* | 6.31 | 1,057,344 tok/s | 31s (0.5m) | 0.24 GB |
 | **`tinystories_gpt50m`** | `tinystories_bpe` (50,304) | **51.06M** | L8/H8/C512 | 256 | **65.54M** | **1.8612** *(Step 2000)* | **6.43** | 72,402 tok/s | 905s (15.1m) | 8.62 GB |
+| **`chinese_gpt28m`** | `chinese_hq_char` (5,002) | 27.87M | L8/H8/C512 | 256 | **98.30M** | 3.4544 *(Step 2700)* | 31.64 | 126,739 tok/s | 776s (12.9m) | 3.40 GB |
 
 ### 1. Part A：莎士比亚三组对照实验（Scaling Law 与上下文窗口）
 ![Shakespeare Ablation Comparison](./assets/shakespeare_comparison.png)
@@ -28,7 +30,13 @@
 ### 2. Part B：51M 真实 GPT-2 BPE 故事模型预训练曲线（零过拟合）
 ![TinyStories 51M Curves](./assets/tinystories_gpt50m_curves.png)
 
-### 3. X 光透视 GPT 大脑：因果自注意力（Causal Self-Attention）热力图
+### 3. Part C：28M 中文汉字级 GPT 预训练曲线与全汉字注意力热力图
+![Chinese 28M Curves](./assets/chinese_gpt28m_curves.png)
+
+**中文汉字级（`chinese_gpt28m`，输入 `"我爱猫猫，它最喜欢吃小鱼！"`）**：`Layer 7 - Head 0` 中读到 `吃` 时回看主语 `猫`、读到 `鱼` 时回看动词 `吃`；`Head 1` 精准锁定句首 `我` 与逗号分句锚点 `，`。
+![Chinese Attention Heatmap](./assets/chinese_attention_heatmap.png)
+
+### 4. X 光透视英文 GPT 大脑：因果自注意力热力图
 
 **字符级（`shakespeare_small`，输入 `"ROMEO:\nO, speak again!"`）**：右上角严格纯黑（防偷看未来词）；`Layer 5 - Head 3` 在读到 `again` 末尾 `n` 时跨越 14 个字符死盯句首感叹词 `'O'` 以预测感叹号 `!`；`Head 1` 自动学会追踪行首 `R`（Attention Sink）。
 ![Shakespeare Attention Heatmap](./assets/shakespeare_attention_heatmap.png)
@@ -53,6 +61,13 @@ Prompt: `"Once upon a time, a curious little cat found a shiny blue key in the g
 - **`T = 0.3`（保守稳定）**：情节规整但句式偏重复，完结后精准输出 `<|endoftext|>` 切入下一篇故事。
 - **`T = 0.8`（黄金平衡）**：*“The cat wanted to unlock it... a kind little girl came... She took the key and unlocked the door... The girl and the cat walked together in the garden... The end.`<|endoftext|>`”* —— 起承转合自然完整！
 - **`T = 1.3`（高温放飞）**：脑洞大开但出现角色名漂移（`Lily` 窜成 `Anna`）与魔幻句（*“When her mommy arrived back into the tree, she saw that the food smelled terrible.”*）。
+
+### 3. 中文 28M 实测：概率大转盘验证 & 真实“跳戏/幻觉”案例分析
+- **输入 `『我爱猫猫』` 的下一字 Top-5 实测概率大转盘**：`『。』(33.54%)`、`『，』(27.16%)`、`『咪』(10.58%)`、`『！』(4.56%)`、`『的』(4.06%)` —— Top-10 全部是自然合理的中文衔接字，零乱码！
+- **为什么中文续写会“聊着小猫突然跳去教人做 200℃ 巧克力蛋糕”并把《无间道》编成美国探险片？**
+  1. **数据分布决定输出习惯（Garbage In, Garbage Out）**：`pretrain_t2t_mini.jsonl` 本身由大量短问答拼接而成，去除对话边界标记后，纯预训练续写模型学到了“写两句就换一个新问题自问自答”的规律；
+  2. **28M 规模与经典幻觉（Hallucination）**：参数量仅为 Qwen-7B 的 `1/250`，虽在 12.9 分钟内学会了流畅中文文法、列 1-2-3-4 烘焙步骤与“面粉/鸡蛋/牛奶/200℃”等高频常识，但远远装不下《无间道》的具体事实剧情，被迫胡编凑句；
+  3. **这也直接印证了 SFT 监督微调（项目 04）与大底座 LoRA 微调（项目 05）的核心价值**：预训练只是让模型学会“往后接龙”；要让模型真正听懂人类提问并在回答结束时停住，需要 **SFT 对话微调**！
 
 ---
 
