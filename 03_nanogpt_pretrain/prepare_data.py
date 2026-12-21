@@ -175,6 +175,13 @@ def prepare_tinystories_bpe(
     print("=" * 68)
 
 
+def _extract_zh_text(row: dict) -> str:
+    raw = row.get("text") or row.get("content") or row.get("completion") or ""
+    if not isinstance(raw, str):
+        return ""
+    return SPECIAL_TAG_RE.sub("", raw).strip()
+
+
 def prepare_chinese_hq_char(
     out_dir: Path,
     cpu_cores: int,
@@ -182,52 +189,84 @@ def prepare_chinese_hq_char(
     max_vocab: int = 5000,
 ) -> None:
     """
-    流式拉取 jingyaogong/minimind_dataset (pretrain_hq.jsonl) 高质量现代中文预训练语料，
+    流式拉取高质量现代中文预训练语料（带多源自动回退，避免单个仓库改名 404）：
+      1. jingyaogong/minimind_dataset -> pretrain_t2t_mini.jsonl (流式)
+      2. jingyaogong/minimind_dataset -> pretrain_t2t_mini.jsonl (huggingface_hub 直连)
+      3. wikimedia/wikipedia (20231101.zh) 官方中文维基百科 (流式永久兜底)
     使用你指定的 cpu_cores 多核统计字频并编码为汉字级 uint16 二进制语料（1 个汉字 = 1 个 Token！）。
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     docs: list[str] = []
+    source_used = ""
 
-    print(f"Streaming Chinese pretrain_hq ({max_docs:,} docs) with {cpu_cores} CPU cores...")
-    try:
-        from datasets import load_dataset
+    # 源 1：流式读取 MiniMind 最新精简中文预训练集 pretrain_t2t_mini.jsonl
+    for fname in ["pretrain_t2t_mini.jsonl", "pretrain_t2t.jsonl"]:
+        if docs:
+            break
+        try:
+            from datasets import load_dataset
 
-        stream = load_dataset(
-            "jingyaogong/minimind_dataset",
-            data_files="pretrain_hq.jsonl",
-            split="train",
-            streaming=True,
-        )
-        for row in stream:
-            raw = row.get("text") or row.get("content") or ""
-            cleaned = SPECIAL_TAG_RE.sub("", raw).strip()
-            if len(cleaned) >= 16:
-                docs.append(cleaned)
-                if len(docs) >= max_docs:
-                    break
-    except Exception as exc:
-        print(f"Streaming fallback ({exc}), downloading pretrain_hq.jsonl via huggingface_hub...")
-        from huggingface_hub import hf_hub_download
-
-        jsonl_path = hf_hub_download(
-            repo_id="jingyaogong/minimind_dataset",
-            filename="pretrain_hq.jsonl",
-            repo_type="dataset",
-        )
-        with open(jsonl_path, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                raw = row.get("text") or row.get("content") or ""
-                cleaned = SPECIAL_TAG_RE.sub("", raw).strip()
+            print(f"Streaming jingyaogong/minimind_dataset/{fname} ({max_docs:,} docs) with {cpu_cores} CPU cores...")
+            stream = load_dataset(
+                "jingyaogong/minimind_dataset",
+                data_files=fname,
+                split="train",
+                streaming=True,
+            )
+            for row in stream:
+                cleaned = _extract_zh_text(row)
                 if len(cleaned) >= 16:
                     docs.append(cleaned)
                     if len(docs) >= max_docs:
                         break
+            if docs:
+                source_used = f"jingyaogong/minimind_dataset/{fname}"
+        except Exception as exc:
+            print(f"Stream {fname} failed ({type(exc).__name__}), trying next source...")
+
+    # 源 2：huggingface_hub 直连下载 pretrain_t2t_mini.jsonl
+    if not docs:
+        try:
+            from huggingface_hub import hf_hub_download
+
+            print("Downloading pretrain_t2t_mini.jsonl via huggingface_hub...")
+            jsonl_path = hf_hub_download(
+                repo_id="jingyaogong/minimind_dataset",
+                filename="pretrain_t2t_mini.jsonl",
+                repo_type="dataset",
+            )
+            with open(jsonl_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    cleaned = _extract_zh_text(json.loads(line))
+                    if len(cleaned) >= 16:
+                        docs.append(cleaned)
+                        if len(docs) >= max_docs:
+                            break
+            if docs:
+                source_used = "jingyaogong/minimind_dataset/pretrain_t2t_mini.jsonl"
+        except Exception as exc:
+            print(f"Direct download failed ({type(exc).__name__}), falling back to Chinese Wikipedia...")
+
+    # 源 3：官方中文维基百科流式永久兜底
+    if not docs:
+        from datasets import load_dataset
+
+        print(f"Streaming wikimedia/wikipedia (20231101.zh, {max_docs:,} docs)...")
+        stream = load_dataset("wikimedia/wikipedia", "20231101.zh", split="train", streaming=True)
+        for row in stream:
+            cleaned = _extract_zh_text(row)
+            if len(cleaned) >= 16:
+                docs.append(cleaned)
+                if len(docs) >= max_docs:
+                    break
+        if docs:
+            source_used = "wikimedia/wikipedia (20231101.zh)"
 
     if not docs:
-        raise RuntimeError("未能获取到中文语料，请检查网络连接！")
+        raise RuntimeError("未能获取到任何中文语料，请检查网络连接！")
+    print(f"Loaded {len(docs):,} Chinese documents from: {source_used}")
 
     # 1. 多核统计常用汉字词表（保留最高频 max_vocab 个汉字/标点 + <UNK> + <EOT>）
     n_chunks = max(1, cpu_cores * 2)
